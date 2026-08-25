@@ -75,7 +75,7 @@ Failure logs explain what happened now; they rarely explain the team conventions
 - a previous incident involving the same variable mismatch; and
 - an exported engineering conversation confirming the production variable name.
 
-The index keeps normal text fields alongside `semantic_text`, allowing the application to combine lexical and semantic retrieval. The same knowledge layer also grounds ordinary Discord questions and lists the sources used in every answer.
+The index keeps normal text fields alongside `semantic_text`. SuperPlane asks Elasticsearch to run lexical and semantic retrieval independently, and Elasticsearch combines those ranked result sets with Reciprocal Rank Fusion (RRF). The same knowledge layer also grounds ordinary Discord questions and lists the sources used in every answer.
 
 ![A Discord answer grounded in Elasticsearch knowledge](docs/images/elastic-knowledge-answer.png)
 
@@ -221,7 +221,7 @@ npm run elastic:create
 npm run elastic:seed
 ```
 
-The mapping retains `title`, `content`, `source_type`, `source`, and `timestamp` alongside a `semantic_text` field. Search tries combined lexical and semantic retrieval and safely falls back to lexical retrieval if semantic inference is temporarily unavailable. Seeding is repeatable because each Markdown path is the document ID.
+The mapping retains `title`, `content`, `source_type`, `source`, and `timestamp` alongside a `semantic_text` field. Search uses two standard Elasticsearch retrievers—BM25-style lexical matching and semantic matching—and fuses their independent rankings with RRF. It safely falls back to lexical retrieval if semantic inference or RRF is unavailable. Seeding is repeatable because each Markdown path is the document ID.
 
 ## Discord setup
 

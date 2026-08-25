@@ -1,5 +1,8 @@
-import type { Client } from "@elastic/elasticsearch";
+import type { Client, estypes } from "@elastic/elasticsearch";
 import { logger } from "../logger.js";
+
+const DEFAULT_RRF_RANK_WINDOW_SIZE = 50;
+const DEFAULT_RRF_RANK_CONSTANT = 20;
 
 export interface KnowledgeResult {
   title: string;
@@ -43,6 +46,23 @@ export function normalizeSearchQuery(query: string, maxLength = 800): string {
   return query.replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
 
+export function buildHybridRetriever(query: string, size: number): estypes.RetrieverContainer {
+  const lexicalQuery: estypes.QueryDslQueryContainer = {
+    multi_match: { query, fields: ["title^3", "content^2", "source"] },
+  };
+  const semanticQuery: estypes.QueryDslQueryContainer = {
+    semantic: { field: "semantic", query },
+  };
+
+  return {
+    rrf: {
+      retrievers: [{ standard: { query: lexicalQuery } }, { standard: { query: semanticQuery } }],
+      rank_window_size: Math.max(size, DEFAULT_RRF_RANK_WINDOW_SIZE),
+      rank_constant: DEFAULT_RRF_RANK_CONSTANT,
+    },
+  };
+}
+
 export async function searchKnowledge(
   client: Client,
   index: string,
@@ -56,7 +76,7 @@ export async function searchKnowledge(
     queryLength: query.length,
     normalizedQueryLength: safeQuery.length,
   });
-  const lexicalQuery = {
+  const lexicalQuery: estypes.QueryDslQueryContainer = {
     multi_match: { query: safeQuery, fields: ["title^3", "content^2", "source"] },
   };
 
@@ -65,15 +85,10 @@ export async function searchKnowledge(
     response = await client.search<KnowledgeDocument>({
       index,
       size,
-      query: {
-        bool: {
-          should: [lexicalQuery, { semantic: { field: "semantic", query: safeQuery } }],
-          minimum_should_match: 1,
-        },
-      } as never,
+      retriever: buildHybridRetriever(safeQuery, size),
     });
   } catch (error) {
-    logger.warn("elasticsearch_semantic_search_fallback", {
+    logger.warn("elasticsearch_hybrid_search_fallback", {
       reason: error instanceof Error ? error.message : "unknown",
     });
     try {
