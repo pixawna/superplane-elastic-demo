@@ -1,6 +1,16 @@
-# SuperPlane + Elastic Demo
+# From Production Incident to Verified Fix PR
 
-A small orchestration demo connecting Discord, Elasticsearch, OpenRouter, GitHub Actions, and GitHub. It answers company questions from indexed evidence and turns a failed deployment into a human-approved pull request—never an automatic code change.
+> How SuperPlane and Elastic connect production signals, engineering context, and human review to turn failures into verified pull requests.
+
+Alerts are easy to generate. The difficult part is everything that follows: collecting the right evidence, reconstructing what changed, finding the relevant operational context, proposing the smallest safe correction, and keeping a person in control of the change.
+
+This repository is a small, runnable demonstration of that complete loop. It connects Discord, Elasticsearch, OpenRouter, GitHub Actions, GitHub, and a SuperPlane-style orchestration layer to move an incident through five explicit stages:
+
+```text
+Detect → Investigate → Approve → Fix → Verify
+```
+
+The goal is not autonomous code modification. It is a controlled remediation workflow in which the system performs the repetitive investigation work, presents its evidence, and waits for a human decision before opening an unmerged pull request.
 
 ## What this demonstrates
 
@@ -16,23 +26,140 @@ Workflow A supports a bot mention such as `@superplane why did checkout fail?` a
 
 Workflow B receives a signed `workflow_run` webhook and immediately alerts Discord that investigation has started. It then collects failed jobs and bounded log excerpts, retrieves related knowledge, and posts a structured incident with observed facts, inferred root cause, evidence, and a remediation plan. A person runs `/remediation` (or the backward-compatible `/fix-latest`) and must click **Approve and create PR** before any repository change occurs. Clicking **Stop — no changes** records the decision and creates no branch, commit, or PR. Approved changes are limited to TypeScript files under `apps/demo-service/src/` and are opened as an unmerged PR.
 
+## The controlled failure
+
+The demo uses a deliberately small TypeScript checkout service. In the healthy state, production configuration is read from:
+
+```ts
+process.env.PAYMENT_TIMEOUT_MS;
+```
+
+The simulated production environment supplies `PAYMENT_TIMEOUT_MS=1500`. To trigger the incident, the demo changes the lookup to the incorrect variable:
+
+```ts
+process.env.PAYMENT_TIMEOUT;
+```
+
+The application then fails during simulated production startup with a clear configuration error. This gives the workflow a realistic but safe incident to investigate without Kubernetes, a cloud deployment, or a container registry.
+
+## How the incident workflow works
+
+### 1. GitHub Actions makes the failure observable
+
+The **Deploy Production** workflow installs dependencies, compiles the project, runs unit tests, starts the service with production-style environment variables, checks `/health`, and runs a checkout smoke test. The default branch passes. After the controlled typo is pushed, the startup stage fails and emits:
+
+```text
+CONFIGURATION_ERROR: PAYMENT_TIMEOUT_MS is required for production checkout startup
+```
+
+![A failed GitHub Actions production deployment](docs/images/failed-workflow.png)
+
+The explicit error is intentional: the downstream investigation should reason from an observable fact rather than guess from a generic non-zero exit code.
+
+### 2. SuperPlane starts the investigation
+
+When the run completes with a failure, GitHub sends a signed `workflow_run` event to the orchestrator. The webhook signature is verified before the payload is parsed, and the workflow-run ID is reserved to prevent redeliveries from creating duplicate incidents.
+
+Discord receives an immediate notification while the deeper investigation continues:
+
+![Discord notification showing that the investigation started](docs/images/discord-investigation-started.png)
+
+The orchestrator then captures the repository, workflow, run ID, branch, commit SHA, failed jobs and steps, workflow URL, and a bounded set of important log lines. It never sends enormous raw logs to the model.
+
+### 3. Elasticsearch adds company context
+
+Failure logs explain what happened now; they rarely explain the team conventions behind it. The `superplane-knowledge` index supplies that missing context from four seeded documents:
+
+- checkout service architecture;
+- the deployment runbook;
+- a previous incident involving the same variable mismatch; and
+- an exported engineering conversation confirming the production variable name.
+
+The index keeps normal text fields alongside `semantic_text`, allowing the application to combine lexical and semantic retrieval. The same knowledge layer also grounds ordinary Discord questions and lists the sources used in every answer.
+
+![A Discord answer grounded in Elasticsearch knowledge](docs/images/elastic-knowledge-answer.png)
+
+### 4. The model produces a structured incident analysis
+
+The AI receives only bounded GitHub evidence and retrieved Elasticsearch context. Its response is validated against a schema containing a summary, likely root cause, confidence, affected files, suggested fix, and evidence. Observed facts, inferences, and remediation are kept separate so a low-confidence guess is not presented as fact.
+
+![Structured incident analysis posted to Discord](docs/images/discord-incident-analysis.png)
+
+For this scenario, the evidence converges on a narrow conclusion: production still provides `PAYMENT_TIMEOUT_MS`, but the application has started reading `PAYMENT_TIMEOUT`.
+
+### 5. A human approves or stops remediation
+
+Investigation does not authorize a code change. A user runs `/remediation`, reviews the plan, and chooses either **Approve and create PR** or **Stop — no changes**. The buttons are bound to the person who requested the review.
+
+![Human approval controls for the remediation plan](docs/images/discord-remediation-approval.png)
+
+Stopping ends the workflow without creating a branch, commit, or pull request. Approval is the explicit boundary between analysis and repository mutation.
+
+### 6. The generated correction is tightly constrained
+
+After approval, the orchestrator fetches only likely affected source files. Generated changes must remain under `apps/demo-service/src/`, pass a local allowlist check, and represent the smallest correction supported by the evidence. The AI cannot modify workflows, secrets, authentication code, webhook verification, or arbitrary repository paths, and its output is never executed as a shell command.
+
+The orchestrator creates a `superplane/fix-<sha>` branch, commits the validated change, and opens a pull request. It never merges it.
+
+![The generated fix pull request reported in Discord](docs/images/generated-fix-pr.png)
+
+### 7. The existing pipeline verifies the fix
+
+The pull request triggers the same GitHub Actions workflow that detected the incident. Installation, build, unit tests, simulated startup, health check, and checkout smoke test must all pass before Discord reports that the proposed correction is verified.
+
+![Passing GitHub Actions checks for the generated fix](docs/images/verified-fix.png)
+
+The resulting evidence chain is straightforward:
+
+```text
+GitHub failure
+  → verified webhook
+  → bounded failure context
+  → Elasticsearch knowledge
+  → structured analysis
+  → human approval
+  → allowlisted pull request
+  → passing checks
+```
+
+## The workflow in SuperPlane Canvas
+
+The Canvas makes the orchestration path visible as a connected system rather than a collection of hidden scripts. A GitHub deployment failure starts the flow; Discord announces the investigation; GitHub context is collected; Elasticsearch retrieves company knowledge; the model analyzes the failure; the incident is stored and posted; and the approved path generates an allowlisted correction before GitHub and Discord report the result.
+
+![The complete SuperPlane and Elastic incident workflow in Canvas](docs/images/superplane-canvas.png)
+
+The TypeScript orchestrator in this repository implements the runnable demo logic. The Canvas is the visual expression of the same boundaries and hand-offs: observable events enter on the left, evidence is enriched through the middle, and repository changes remain gated and auditable on the right.
+
 ## Architecture
 
 ```text
-┌─────────┐  mention / slash command  ┌────────────────────────────┐
-│ Discord │ ─────────────────────────▶ │ SuperPlane Orchestrator    │
-│         │ ◀───────────────────────── │                            │
-└─────────┘       answer / incident    │  ┌──────────┐ ┌─────────┐ │
-                                      │  │ Elastic  │ │OpenRouter│ │
-┌─────────┐  workflow_run webhook     │  └────▲─────┘ └────▲────┘ │
-│ GitHub  │ ─────────────────────────▶ │       │ context     │      │
-│ Actions │                            │  ┌────┴─────────────┴───┐  │
-└────▲────┘                            │  │ incident + approval │  │
-     │ PR checks                       │  │ state (in memory)   │  │
-┌────┴────┐  branch, commit, PR        │  └──────────────────────┘  │
-│ GitHub  │ ◀───────────────────────── │                            │
-└─────────┘                            └────────────────────────────┘
+                         ┌───────────────────────────────────┐
+                         │            SUPERPLANE             │
+                         │       Orchestration Canvas        │
+                         │                                   │
+┌─────────┐  questions   │  ┌─────────────────────────────┐  │
+│ Discord │ ────────────▶│  │ TypeScript orchestrator     │  │
+│         │◀─────────────│  │                             │  │
+└─────────┘  incidents   │  │ • routes workflow events    │  │
+                         │  │ • manages incident state    │  │
+┌─────────┐ workflow_run │  │ • enforces human approval   │  │
+│ GitHub  │ ────────────▶│  │ • validates proposed fixes │  │
+│ Actions │              │  └──────────────┬──────────────┘  │
+└────▲────┘              │                 │                 │
+     │ PR checks         └─────────────────┼─────────────────┘
+     │                                      │
+┌────┴────┐  branch, commit, PR             │ context + analysis
+│ GitHub  │◀────────────────────────────────┤
+└─────────┘                                 │
+                              ┌─────────────┴─────────────┐
+                              │                           │
+                       ┌──────▼──────┐             ┌──────▼──────┐
+                       │Elasticsearch│             │ OpenRouter  │
+                       │  knowledge  │             │ AI analysis │
+                       └─────────────┘             └─────────────┘
 ```
+
+SuperPlane is the central control plane: it receives events, coordinates GitHub evidence collection, Elasticsearch retrieval, AI analysis, Discord communication, and the approval-gated pull-request workflow. The TypeScript service in this repository supplies the executable orchestration logic represented by the Canvas.
 
 The GitHub Actions runner is the simulated production environment. No Kubernetes, cloud runtime, container registry, or deployment account is needed.
 
