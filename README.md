@@ -4,6 +4,9 @@
 
 Alerts are easy to generate. The difficult part is everything that follows: collecting the right evidence, reconstructing what changed, finding the relevant operational context, proposing the smallest safe correction, and keeping a person in control of the change.
 
+Before starting let's understand what is SuperPlane. SuperPlane is an open source automation engine with built-in runners for coding agents.
+Define how they plan, build, verify, fix and ship the work your team can’t get to.
+
 This repository is a small, runnable demonstration of that complete loop. It connects Discord, Elasticsearch, OpenRouter, GitHub Actions, GitHub, and a SuperPlane-style orchestration layer to move an incident through five explicit stages:
 
 ```text
